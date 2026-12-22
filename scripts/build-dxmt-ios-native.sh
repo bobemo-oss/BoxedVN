@@ -65,10 +65,34 @@ SHADER_DIR="${OUTPUT_DIR}/shader-headers"
 COMBINED_LIB="${OUTPUT_DIR}/libdxmt_combined.a"
 STAMP="${OUTPUT_DIR}/.stamp"
 
-# The cache check comes before the input checks deliberately. A restored
-# archive needs neither the DXMT source nor LLVM, and LLVM is the longest build
-# in the project - demanding it here would make a cache hit cost an hour.
+# Reuse a cached archive and generate missing shader headers only.
 if [[ "${FORCE}" -eq 0 && -f "${STAMP}" && -f "${COMBINED_LIB}" ]]; then
+    if [[ ! -f "${SHADER_DIR}/air_msad.h" \
+        || ! -f "${SHADER_DIR}/air_samplepos.h" \
+        || ! -f "${SHADER_DIR}/air_tessellation.h" ]]; then
+        mkdir -p "${SHADER_DIR}"
+        require_file "${DXMT_SRC}/airconv/shaders/air_msad.metal"
+        require_file "${DXMT_SRC}/airconv/shaders/air_samplepos.metal"
+        require_file "${DXMT_SRC}/airconv/shaders/air_tessellation.metal"
+
+        if ! xcrun -sdk macosx metal --version >/dev/null 2>&1; then
+            die "Metal compiler unavailable; install MetalToolchain."
+        fi
+
+        for shader in air_msad air_samplepos air_tessellation; do
+            if [[ ! -f "${SHADER_DIR}/${shader}.h" ]]; then
+                xcrun -sdk macosx metal \
+                    -o "${SHADER_DIR}/${shader}.air" \
+                    -c "${DXMT_SRC}/airconv/shaders/${shader}.metal" \
+                    -std=metal3.1 --target=air64-apple-macos14.0 \
+                    || die "Could not compile ${shader}.metal"
+                ( cd "${SHADER_DIR}" &&
+                  xxd -n "${shader}" -i "${shader}.air" "${shader}.h" ) \
+                    || die "Could not generate ${shader}.h"
+            fi
+        done
+    fi
+
     ok "dxmt: cached ($(wc -c < "${COMBINED_LIB}" | tr -d ' ') bytes)"
     exit 0
 fi

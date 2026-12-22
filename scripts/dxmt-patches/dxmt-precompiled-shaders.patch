@@ -1,0 +1,147 @@
+diff --git a/meson.build b/meson.build
+index 5859ef4..f36bc0a 100644
+--- a/meson.build
++++ b/meson.build
+@@ -122,24 +122,22 @@ else
+   wrc_generator = generator(wrc, output : [ '@BASENAME@_ignored.h' ], arguments : [ '@OUTPUT@' ] )
+ endif
+
+-xcrun = find_program('xcrun')
+-
+-metalir_generator = generator(xcrun,
+-  output    : [ '@BASENAME@.air'],
+-  arguments : [ '-sdk', 'macosx', 'metal', '-o', '@OUTPUT@', '-c', '@INPUT@', '@EXTRA_ARGS@'],
+-)
+-
+-metallib_generator = generator(xcrun,
+-  output    : [ '@BASENAME@.metallib'],
+-  arguments : [ '-sdk', 'macosx', 'metallib', '-o', '@OUTPUT@', '@INPUT@'],
+-)
+-
+-xxd = find_program('xxd')
+-
+-hexdump_generator = generator(xxd,
+-  output    : [ '@BASENAME@.h'],
+-  arguments : [ '-n', '@BASENAME@', '-i', '@INPUT@', '@OUTPUT@'],
+-)
++if not get_option('use_precompiled_shaders')
++  xcrun = find_program('xcrun')
++  metalir_generator = generator(xcrun,
++    output    : [ '@BASENAME@.air'],
++    arguments : [ '-sdk', 'macosx', 'metal', '-o', '@OUTPUT@', '-c', '@INPUT@', '@EXTRA_ARGS@'],
++  )
++  metallib_generator = generator(xcrun,
++    output    : [ '@BASENAME@.metallib'],
++    arguments : [ '-sdk', 'macosx', 'metallib', '-o', '@OUTPUT@', '@INPUT@'],
++  )
++  xxd = find_program('xxd')
++  hexdump_generator = generator(xxd,
++    output    : [ '@BASENAME@.h'],
++    arguments : [ '-n', '@BASENAME@', '-i', '@INPUT@', '@OUTPUT@'],
++  )
++endif
+
+ dxmt_debug = get_option('dxmt_debug')
+
+diff --git a/meson.options b/meson.options
+index 644c404..45608e6 100644
+--- a/meson.options
++++ b/meson.options
+@@ -2,6 +2,7 @@ option('native_llvm_path', type : 'string', value: '/usr/local/opt/llvm@15')
+ option('build_airconv_for_windows', type : 'boolean', value : false)
+ option('dxmt_debug', type : 'boolean', value : false)
+ option('dxmt_native', type : 'boolean', value : false)
++option('use_precompiled_shaders', type : 'boolean', value : false)
+ option('wine_build_path', type : 'string')
+ option('wine_install_path', type : 'string')
+ option('wine_builtin_dll', type : 'boolean', value : false)
+diff --git a/src/airconv/meson.build b/src/airconv/meson.build
+index 787fed2..5f175af 100644
+--- a/src/airconv/meson.build
++++ b/src/airconv/meson.build
+@@ -60,11 +60,22 @@ airconv_shaders = [
+   'shaders/air_tessellation.metal',
+ ]
+
+-airconv_shaders_ir = metalir_generator.process(
+-  airconv_shaders,
+-  extra_args: ['-std=metal3.1', '--target=air64-apple-macos14.0'],
+-)
+-airconv_shaders_header = hexdump_generator.process(airconv_shaders_ir)
++airconv_shader_include_dirs = []
++
++if get_option('use_precompiled_shaders')
++  airconv_shader_include_dirs = [include_directories('precompiled')]
++  airconv_shaders_header = files(
++    'precompiled/air_msad.h',
++    'precompiled/air_samplepos.h',
++    'precompiled/air_tessellation.h',
++  )
++else
++  airconv_shaders_ir = metalir_generator.process(
++    airconv_shaders,
++    extra_args: ['-std=metal3.1', '--target=air64-apple-macos14.0'],
++  )
++  airconv_shaders_header = hexdump_generator.process(airconv_shaders_ir)
++endif
+
+ airconv_src += airconv_shaders_header
+
+@@ -75,7 +86,7 @@ if build_airconv_for_windows
+ llvm_include_path = include_directories('../../toolchains/llvm/include') # FIXME: in favor of path relative to project
+
+ airconv_lib = static_library('airconv', airconv_src,
+-  include_directories : [ dxmt_include_path, llvm_include_path ],
++  include_directories : [ dxmt_include_path, llvm_include_path ] + airconv_shader_include_dirs,
+   cpp_args            : [ airconv_args, '-DWIN_EXPORT' ],
+   dependencies        : [ dxbc_parser_dep ],
+   link_args           : llvm_ld_flags
+@@ -90,7 +101,7 @@ airconv_dep = declare_dependency(
+ lib_d3dcompiler = cpp.find_library('d3dcompiler_47')
+
+ executable('airconv', airconv_src + airconv_cli_src,
+-  include_directories : [ dxmt_include_path, llvm_include_path ],
++  include_directories : [ dxmt_include_path, llvm_include_path ] + airconv_shader_include_dirs,
+   cpp_args            : [ airconv_args, '-DWIN_EXPORT' ],
+   dependencies        : [ dxbc_parser_dep, lib_d3dcompiler ],
+   link_args           : [ llvm_ld_flags, llvm_deps ]
+@@ -98,6 +109,6 @@ executable('airconv', airconv_src + airconv_cli_src,
+
+ endif
+
+-if cpu_family == 'x86_64' or dxmt_native
++if dxmt_native
+   subdir('darwin')
+-endif
+\ No newline at end of file
++endif
+diff --git a/src/dxmt/meson.build b/src/dxmt/meson.build
+index 6e32aa5..e6ef7e4 100644
+--- a/src/dxmt/meson.build
++++ b/src/dxmt/meson.build
+@@ -25,15 +25,20 @@ dxmt_shaders = [
+   'dxmt_command.metal'
+ ]
+
+-dxmt_shaders_ir = metalir_generator.process(dxmt_shaders)
++dxmt_shader_include_dirs = []
+
+-dxmt_shaders_lib = metallib_generator.process(dxmt_shaders_ir)
+-
+-dxmt_shaders_header = hexdump_generator.process(dxmt_shaders_lib)
++if get_option('use_precompiled_shaders')
++  dxmt_shader_include_dirs = [include_directories('precompiled')]
++  dxmt_shaders_header = files('precompiled/dxmt_command.h')
++else
++  dxmt_shaders_ir = metalir_generator.process(dxmt_shaders)
++  dxmt_shaders_lib = metallib_generator.process(dxmt_shaders_ir)
++  dxmt_shaders_header = hexdump_generator.process(dxmt_shaders_lib)
++endif
+
+ dxmt_lib = static_library('dxmt', dxmt_src, dxmt_shaders_header, dxmt_version,
+   dependencies        : [ util_dep, airconv_forward_dep, winemetal_dep ],
+-  include_directories : [ dxmt_include_path ],
++  include_directories : [ dxmt_include_path ] + dxmt_shader_include_dirs,
+ )
+
+ dxmt_dep = declare_dependency(

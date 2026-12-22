@@ -294,10 +294,10 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  x64-graphics-assets:
-    name: Build x86-64 DXMT graphics resources
+  x64-native-assets:
+    name: Build iOS-native DXMT Metal resources
     runs-on: macos-15-intel
-    timeout-minutes: 300
+    timeout-minutes: 240
     steps:
       - name: Check out BoxedVN
         uses: actions/checkout@v6
@@ -309,7 +309,134 @@ jobs:
           python3 -m pip install --user meson==1.10.0 --break-system-packages
           echo "$(python3 -m site --user-base)/bin" >> "${GITHUB_PATH}"
 
-      - name: Restore DXMT cross-toolchain cache
+      - name: Restore iOS toolchain cache
+        id: ios-toolchains-cache
+        uses: actions/cache/restore@v5
+        with:
+          path: third_party/fex64/toolchains
+          key: boxedvn-dxmt-toolchains-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/dependencies.fex64.lock.sh', 'scripts/build-fex64-toolchains.sh') }}-${{ github.run_id }}
+          restore-keys: |
+            boxedvn-dxmt-toolchains-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/dependencies.fex64.lock.sh', 'scripts/build-fex64-toolchains.sh') }}-
+            fex64-toolchains-${{ runner.os }}-
+
+      - name: Restore pinned LLVM source cache
+        id: ios-llvm-source-cache
+        uses: actions/cache/restore@v5
+        with:
+          path: third_party/fex64/llvm-project
+          key: boxedvn-dxmt-llvm-source-${{ runner.os }}-${{ hashFiles('scripts/dependencies.fex64.lock.sh') }}
+          restore-keys: |
+            boxedvn-dxmt-llvm-source-${{ runner.os }}-
+            fex64-llvm-src-${{ runner.os }}-
+
+      - name: Fetch DXMT source
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/fetch-fex64-dependencies.sh --component dxmt
+
+      - name: Install and verify Apple Metal Toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! xcrun -sdk macosx --find metal >/dev/null 2>&1 || \
+             ! xcrun -sdk macosx --find metallib >/dev/null 2>&1; then
+            xcodebuild -downloadComponent MetalToolchain
+          fi
+          xcrun -sdk macosx --find metal
+          xcrun -sdk macosx --find metallib
+          command -v xxd
+
+      - name: Build iOS-native DXMT resources
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          bash scripts/build-fex64-toolchains.sh --stage llvm-ios
+          bash scripts/build-dxmt-ios-native.sh
+
+          output="build/x64-native-assets"
+          headers="${output}/shader-headers"
+          mkdir -p "${headers}"
+
+          metal_source="third_party/fex64/dxmt/src/dxmt/dxmt_command.metal"
+          if [[ ! -s "${metal_source}" ]]; then
+            echo "ERROR: Missing Metal shader source: ${metal_source}"
+            exit 1
+          fi
+
+          xcrun -sdk macosx metal \
+            -c "${metal_source}" \
+            -o "${output}/dxmt_command.air"
+
+          xcrun -sdk macosx metallib \
+            -o "${output}/dxmt_command.metallib" \
+            "${output}/dxmt_command.air"
+
+          xxd -n dxmt_command -i \
+            "${output}/dxmt_command.metallib" \
+            "${headers}/dxmt_command.h"
+
+          for shader in air_msad air_samplepos air_tessellation; do
+            source="third_party/fex64/dxmt-ios/shader-headers/${shader}.h"
+            if [[ ! -s "${source}" ]]; then
+              echo "ERROR: Missing native shader header: ${source}"
+              exit 1
+            fi
+            cp "${source}" "${headers}/"
+          done
+
+          archive="third_party/fex64/dxmt-ios/libdxmt_combined.a"
+          if [[ ! -s "${archive}" ]]; then
+            echo "ERROR: Missing native DXMT archive: ${archive}"
+            exit 1
+          fi
+          cp "${archive}" "${output}/libdxmt_combined.a"
+
+      - name: Upload iOS-native DXMT resources
+        uses: actions/upload-artifact@v7
+        with:
+          name: x64-native-assets
+          path: build/x64-native-assets
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Save iOS toolchain cache
+        if: always()
+        continue-on-error: true
+        uses: actions/cache/save@v5
+        with:
+          path: third_party/fex64/toolchains
+          key: boxedvn-dxmt-toolchains-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/dependencies.fex64.lock.sh', 'scripts/build-fex64-toolchains.sh') }}-${{ github.run_id }}
+
+      - name: Save pinned LLVM source cache
+        if: always() && steps.ios-llvm-source-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v5
+        with:
+          path: third_party/fex64/llvm-project
+          key: boxedvn-dxmt-llvm-source-${{ runner.os }}-${{ hashFiles('scripts/dependencies.fex64.lock.sh') }}
+
+  x64-graphics-assets:
+    name: Build x86-64 DXMT graphics resources
+    runs-on: ubuntu-22.04
+    timeout-minutes: 240
+    needs:
+      - x64-native-assets
+    steps:
+      - name: Check out BoxedVN
+        uses: actions/checkout@v6
+
+      - name: Install DXMT build tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y ninja-build
+          python3 -m pip install --user meson==1.10.0
+          echo "$(python3 -m site --user-base)/bin" >> "${GITHUB_PATH}"
+
+      - name: Restore Linux DXMT cross-toolchain cache
         id: dxmt-toolchains-cache
         uses: actions/cache/restore@v5
         with:
@@ -329,23 +456,41 @@ jobs:
             boxedvn-dxmt-llvm-source-${{ runner.os }}-
             fex64-llvm-src-${{ runner.os }}-
 
+      - name: Download iOS-native DXMT resources
+        uses: actions/download-artifact@v7
+        with:
+          name: x64-native-assets
+          path: build/x64-native-assets
+
       - name: Fetch and verify DXMT build inputs
         shell: bash
         run: |
           set -euo pipefail
           bash scripts/fetch-fex64-dependencies.sh --component mythic
           bash scripts/prepare-dxmt-x64-dependencies.sh
+          bash scripts/validate-boxedwine-dxmt-unixlib.sh
 
-      - name: Install and verify Apple Metal Toolchain
+      - name: Install precompiled DXMT shader headers
         shell: bash
         run: |
           set -euo pipefail
-          if ! xcrun -sdk macosx --find metal >/dev/null 2>&1 || \
-             ! xcrun -sdk macosx --find metallib >/dev/null 2>&1; then
-            xcodebuild -downloadComponent MetalToolchain
-          fi
-          xcrun -sdk macosx --find metal
-          xcrun -sdk macosx --find metallib
+
+          headers="build/x64-native-assets/shader-headers"
+          for shader in dxmt_command air_msad air_samplepos air_tessellation; do
+            if [[ ! -s "${headers}/${shader}.h" ]]; then
+              echo "ERROR: Missing precompiled shader header: ${headers}/${shader}.h"
+              exit 1
+            fi
+          done
+
+          mkdir -p \
+            third_party/fex64/dxmt/src/dxmt/precompiled \
+            third_party/fex64/dxmt/src/airconv/precompiled
+
+          cp "${headers}/dxmt_command.h" \
+            third_party/fex64/dxmt/src/dxmt/precompiled/
+          cp "${headers}"/air_*.h \
+            third_party/fex64/dxmt/src/airconv/precompiled/
 
       - name: Build and stage x86-64 DXMT resources
         shell: bash
@@ -353,21 +498,16 @@ jobs:
           set -euo pipefail
           source scripts/dependencies.fex64.lock.sh
 
-          mingw="third_party/fex64/toolchains/llvm-mingw-${BOXEDVN_LLVM_MINGW_VERSION}-ucrt-macos-universal"
+          mingw="third_party/fex64/toolchains/llvm-mingw-${BOXEDVN_LLVM_MINGW_VERSION}-ucrt-ubuntu-22.04-x86_64"
           wine_sdk="third_party/fex64/toolchains/wine-sdk"
           llvm="third_party/fex64/llvm-project"
 
-          bash scripts/validate-boxedwine-dxmt-unixlib.sh
-
-          bash scripts/build-dxmt-x64-pe.sh \
+          bash scripts/build-dxmt-x64-pe-linux.sh \
             --source third_party/fex64/dxmt \
             --toolchain "${mingw}" \
             --wine-install "${wine_sdk}" \
             --llvm-source "${llvm}" \
             --output-dir build/dxmt-pe
-
-          bash scripts/build-fex64-toolchains.sh --stage llvm-ios
-          bash scripts/build-dxmt-ios-native.sh
 
           bash scripts/build-x64-graphics-probe.sh \
             --toolchain "${mingw}" \
@@ -376,8 +516,12 @@ jobs:
           bash scripts/stage-x64-graphics-assets.sh \
             --probe build/guest-probes/boxedvn-d3d11-cube-x64.exe \
             --dxmt build/dxmt-pe \
-            --native-archive third_party/fex64/dxmt-ios/libdxmt_combined.a \
+            --native-archive build/x64-native-assets/libdxmt_combined.a \
             --output-dir build/x64-graphics
+
+          mkdir -p build/x64-graphics/shader-headers
+          cp build/x64-native-assets/shader-headers/*.h \
+            build/x64-graphics/shader-headers/
 
       - name: Upload x86-64 graphics resources
         uses: actions/upload-artifact@v7
@@ -387,7 +531,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Save DXMT cross-toolchain cache
+      - name: Save Linux DXMT cross-toolchain cache
         if: always()
         continue-on-error: true
         uses: actions/cache/save@v5

@@ -65,6 +65,8 @@ BOXEDVN_DXMT_COMMIT="d6bd546dc685189f4434f87fd15ea7b21009e64f"
 BOXEDVN_LLVM_MINGW_VERSION="20260421"
 BOXEDVN_LLVM_MINGW_URL="https://github.com/mstorsjo/llvm-mingw/releases/download/20260421/llvm-mingw-20260421-ucrt-macos-universal.tar.xz"
 BOXEDVN_LLVM_MINGW_SHA256="bd85a3975723815cef28dbbd2ca2cb0c926f6b348a12a0453f39f7af273cb3f7"
+BOXEDVN_LLVM_MINGW_UBUNTU_URL="https://github.com/mstorsjo/llvm-mingw/releases/download/20260421/llvm-mingw-20260421-ucrt-ubuntu-22.04-x86_64.tar.xz"
+BOXEDVN_LLVM_MINGW_UBUNTU_SHA256="f8b8cce779affeab47bcaec6ce6e9e768b166094a366123ef64b2d0b389cc121"
 
 # DXMT's x86-64 PE build needs a Wine import-library SDK. This archive is
 # consumed only during the reproducible CI build and is never shipped in the

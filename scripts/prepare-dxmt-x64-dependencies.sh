@@ -22,7 +22,30 @@ done
 require_command git
 require_command curl
 require_command tar
-require_command shasum
+
+if command -v sha256sum >/dev/null 2>&1; then
+    checksum() { sha256sum "$1" | awk '{print $1}'; }
+elif command -v shasum >/dev/null 2>&1; then
+    checksum() { shasum -a 256 "$1" | awk '{print $1}'; }
+else
+    die "Neither sha256sum nor shasum is available."
+fi
+
+case "$(uname -s)" in
+    Darwin)
+        MINGW_PLATFORM="macos-universal"
+        MINGW_URL="${BOXEDVN_LLVM_MINGW_URL}"
+        MINGW_SHA256="${BOXEDVN_LLVM_MINGW_SHA256}"
+        ;;
+    Linux)
+        MINGW_PLATFORM="ubuntu-22.04-x86_64"
+        MINGW_URL="${BOXEDVN_LLVM_MINGW_UBUNTU_URL}"
+        MINGW_SHA256="${BOXEDVN_LLVM_MINGW_UBUNTU_SHA256}"
+        ;;
+    *)
+        die "Unsupported host OS: $(uname -s)"
+        ;;
+esac
 
 FEX64_DIR="${BOXEDVN_THIRD_PARTY}/fex64"
 TOOLCHAINS="${FEX64_DIR}/toolchains"
@@ -35,26 +58,26 @@ bash "${BOXEDVN_SCRIPT_DIR}/fetch-fex64-dependencies.sh" "${fetch_args[@]}"
 fetch_archive() {
     local url="$1" path="$2" expected="$3" actual
     if [[ -f "${path}" ]]; then
-        actual="$(shasum -a 256 "${path}" | awk '{print $1}')"
+        actual="$(checksum "${path}" | awk '{print $1}')"
         [[ "${actual}" == "${expected}" ]] && { ok "cached: $(basename "${path}")"; return 0; }
         warn "Checksum mismatch for ${path}; downloading again."
         rm -f "${path}"
     fi
     curl --fail --location --show-error --silent --retry 3 --retry-delay 2 \
         --output "${path}.partial" "${url}" || die "Download failed: ${url}"
-    actual="$(shasum -a 256 "${path}.partial" | awk '{print $1}')"
+    actual="$(checksum "${path}.partial" | awk '{print $1}')"
     [[ "${actual}" == "${expected}" ]] \
         || die "Checksum mismatch for ${url}: expected ${expected}, got ${actual}."
     mv "${path}.partial" "${path}"
     ok "verified: $(basename "${path}")"
 }
 
-MINGW_NAME="llvm-mingw-${BOXEDVN_LLVM_MINGW_VERSION}-ucrt-macos-universal"
+MINGW_NAME="llvm-mingw-${BOXEDVN_LLVM_MINGW_VERSION}-ucrt-${MINGW_PLATFORM}"
 MINGW_ROOT="${TOOLCHAINS}/${MINGW_NAME}"
 MINGW_ARCHIVE="${TOOLCHAINS}/${MINGW_NAME}.tar.xz"
 if [[ ${FORCE} -eq 1 || ! -x "${MINGW_ROOT}/bin/x86_64-w64-mingw32-clang" ]]; then
-    fetch_archive "${BOXEDVN_LLVM_MINGW_URL}" "${MINGW_ARCHIVE}" \
-        "${BOXEDVN_LLVM_MINGW_SHA256}"
+    fetch_archive "${MINGW_URL}" "${MINGW_ARCHIVE}" \
+        "${MINGW_SHA256}"
     rm -rf "${MINGW_ROOT}"; tar -xJf "${MINGW_ARCHIVE}" -C "${TOOLCHAINS}"
 fi
 [[ -x "${MINGW_ROOT}/bin/x86_64-w64-mingw32-clang" ]] \

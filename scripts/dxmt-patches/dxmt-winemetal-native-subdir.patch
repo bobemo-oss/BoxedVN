@@ -1,0 +1,13 @@
+diff --git a/src/winemetal/meson.build b/src/winemetal/meson.build
+index 94e91f5..44064d9 100644
+--- a/src/winemetal/meson.build
++++ b/src/winemetal/meson.build
+@@ -57,6 +57,6 @@ custom_target('postprocess_lib',
+   build_by_default : true
+ )
+
+-if cpu_family == 'x86_64'
++if dxmt_native
+   subdir('unix')
+ endif
+\ No newline at end of file
