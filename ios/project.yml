@@ -15,7 +15,7 @@ options:
   bundleIdPrefix: org.boxedwine
   createIntermediateGroups: true
   deploymentTarget:
-    iOS: "17.0"
+    iOS: "16.0"
   # Deterministic output: no Xcode-version-dependent defaults leak in.
   generateEmptyDirectories: false
   groupSortPosition: top
