@@ -377,6 +377,16 @@ jobs:
           bash scripts/fetch-fex64-dependencies.sh --component mythic
           bash scripts/prepare-dxmt-x64-dependencies.sh
 
+      - name: Install and verify Apple Metal Toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! xcrun -sdk macosx --find metal >/dev/null 2>&1 || ! xcrun -sdk macosx --find metallib >/dev/null 2>&1; then
+            xcodebuild -downloadComponent MetalToolchain
+          fi
+          xcrun -sdk macosx --find metal
+          xcrun -sdk macosx --find metallib
+
       - name: Build and stage x86-64 DXMT resources
         shell: bash
         run: |
