@@ -334,7 +334,7 @@ jobs:
 
   x64-graphics-assets:
     name: Build x86-64 DXMT graphics resources
-    runs-on: macos-15
+    runs-on: macos-15-intel
     # The first uncached run builds Windows and iPhoneOS LLVM libraries.
     # Subsequent runs restore them from the pinned cache, but the initial build
     # needs enough room to finish instead of producing a misleading timeout.
@@ -528,7 +528,7 @@ jobs:
       - tests
       - wine64-runtime
       - x64-graphics-assets
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 180
     env:
       BOXEDVN_REQUIRE_DXMT_NATIVE: 1
