@@ -12,15 +12,17 @@ on:
           - Release
           - Debug
       xcode_version:
-        description: Xcode version installed on macos-15 (blank uses the runner default or BOXEDVN_XCODE_VERSION)
+        description: Xcode version installed on macos-15-intel (blank uses the runner default or BOXEDVN_XCODE_VERSION)
         required: false
         default: ""
         type: string
+
   push:
     branches:
       - ios
       - main
       - master
+      - codex/boxedwine-fex64-backend
     paths: &ios_build_paths
       - .github/workflows/build-ios.yml
       - CMakeLists.txt
@@ -35,11 +37,13 @@ on:
       - third_party/patches/dxvk-*.patch
       - source/**
       - THIRD_PARTY_NOTICES.md
+
   pull_request:
     branches:
       - ios
       - main
       - master
+      - codex/boxedwine-fex64-backend
     paths: *ios_build_paths
 
 permissions:
@@ -60,22 +64,27 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
+
       - name: Restore rebuilt DXVK modules
         id: dxvk-cache
         uses: actions/cache@v4
         with:
           path: build/dxvk-i386
           key: dxvk-i386-${{ runner.os }}-${{ hashFiles('scripts/dependencies.dxvk.lock.sh', 'scripts/build-dxvk-i386.sh', 'scripts/validate-dxvk-i386.py', 'scripts/test_dxvk_sampler_variants.py', 'third_party/patches/dxvk-*.patch') }}
+
       - name: Build DXVK with worker exception reports
         if: steps.dxvk-cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
+          set -euo pipefail
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
             g++-mingw-w64-i686-posix meson ninja-build glslang-tools python3-mako
           bash scripts/build-dxvk-i386.sh
+
       - name: Validate DXVK modules
         run: python3 scripts/validate-dxvk-i386.py build/dxvk-i386
+
       - uses: actions/upload-artifact@v7
         with:
           name: dxvk-i386
@@ -94,12 +103,14 @@ jobs:
       - name: Install IA-32 PE compiler
         shell: bash
         run: |
+          set -euo pipefail
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends g++-mingw-w64-i686
 
       - name: Build and validate graphics probe
         shell: bash
         run: |
+          set -euo pipefail
           bash scripts/build-guest-graphics-probe.sh
           bash scripts/build-guest-fex64-probe.sh
 
@@ -119,11 +130,6 @@ jobs:
     name: Build x86-64 Wine runtime layers
     needs: dxvk-i386
     runs-on: ubuntu-24.04
-    # The i386 Wine package is 100 MB from the runner's Ubuntu mirror, which
-    # served it at 110 kB/s on one run (15 minutes); the package is cached
-    # below, but an uncached run still has to fit. The OSS driver step builds
-    # Wine's own configure and one dll from source and is bounded at 25
-    # minutes of that, so the job needs room for both worst cases at once.
     timeout-minutes: 70
     steps:
       - name: Check out BoxedVN
@@ -149,7 +155,7 @@ jobs:
             libfreetype6 libfontconfig1 libharfbuzz0b \
             libpng16-16t64 libbrotli1 libbz2-1.0 zlib1g \
             fontconfig fontconfig-config fonts-liberation \
-            fonts-wine libxext6
+            fonts-wine
 
       - name: Record the installed Wine version
         shell: bash
@@ -159,8 +165,6 @@ jobs:
           dpkg-query -W -f='${Version}' libwine > build/wine-i386/version.txt
           cat build/wine-i386/version.txt
 
-      # Keyed on the exact amd64 libwine version so a mismatched pair can
-      # never be restored: a new Wine version misses the cache and fetches.
       - name: Restore the cached 32-bit Wine package
         uses: actions/cache@v4
         with:
@@ -171,25 +175,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # New WoW64 runs 32-bit PE code inside the 64-bit Unix process, so
-          # the runtime needs the i386-windows PE tree that Ubuntu's wine64
-          # package does not ship. It lives in libwine:i386, at the same
-          # version as the amd64 libwine already installed -- a mismatched pair
-          # would have the 32-bit builtins calling into a 64-bit ntdll they
-          # were not built against.
-          #
-          # The package is UNPACKED, never installed: apt-get install would
-          # pull in a whole i386 library chain, and the i386-unix tree inside
-          # the package is the OLD WoW64, which is what needs those libraries.
-          # Only the PE tree is handed to the packaging script.
           libwine_version="$(cat build/wine-i386/version.txt)"
           echo "installed amd64 libwine: ${libwine_version}"
           mkdir -p build/wine-i386/deb
+
           i386_deb="$(find build/wine-i386/deb -maxdepth 1 -name "libwine_${libwine_version//:/%3a}_i386.deb" -print -quit)"
+
           if [[ -z "${i386_deb}" ]]; then
-            # Not cached for this version: fetch it. The mirror served this
-            # 100 MB package at 110 kB/s on one run, so the cache above is
-            # what keeps the job inside its time limit on later runs.
             sudo dpkg --add-architecture i386
             sudo apt-get update
             (cd build/wine-i386/deb && apt-get download "libwine:i386=${libwine_version}")
@@ -197,84 +189,58 @@ jobs:
           else
             echo "libwine:i386 ${libwine_version} restored from the cache"
           fi
+
           test -n "${i386_deb}"
           dpkg-deb -x "${i386_deb}" build/wine-i386/root
+
           pe32_dir=build/wine-i386/root/usr/lib/i386-linux-gnu/wine/i386-windows
+
           for required in ntdll.dll kernel32.dll; do
             test -s "${pe32_dir}/${required}" || {
-              echo "libwine:i386 ${libwine_version} has no ${required} under ${pe32_dir}" >&2
+              echo "Missing ${required} under ${pe32_dir}" >&2
               exit 1
             }
           done
-          # 32-bit wined3d imports zlib1.dll. The amd64 package carries it in
-          # its PE tree; the i386 package did not on the device (the 32-bit
-          # probe died with STATUS_DLL_NOT_FOUND on it), so it is taken from
-          # the i686 mingw zlib package when the tree lacks it.
+
           if [[ ! -s "${pe32_dir}/zlib1.dll" ]]; then
             sudo apt-get install -y libz-mingw-w64
             mingw_zlib="$(find /usr/i686-w64-mingw32 -name zlib1.dll -print -quit)"
             test -s "${mingw_zlib}" || {
-              echo "i386-windows has no zlib1.dll and libz-mingw-w64 provides no i686 zlib1.dll" >&2
+              echo "Missing i686 zlib1.dll" >&2
               exit 1
             }
             cp "${mingw_zlib}" "${pe32_dir}/zlib1.dll"
-            echo "i386-windows/zlib1.dll supplied from ${mingw_zlib}"
           fi
-          # The same gap, one module further along. Ubuntu builds Wine's i386
-          # PE modules with mingw-w64 and some of them import the shared i686
-          # libgcc; a device run resolved the whole 32-bit chain and then
-          # missed libgcc_s_dw2-1.dll in all four search directories, right
-          # after mapping opengl32.dll and again after uxtheme.dll. Neither
-          # Wine tree builds it, so it comes from the i686 mingw gcc runtime.
-          # The win32 and posix thread flavours ship the same unwinder DLL and
-          # either is fine here: nothing in the tree links libwinpthread.
+
           if [[ ! -s "${pe32_dir}/libgcc_s_dw2-1.dll" ]]; then
             mingw_libgcc="$(find /usr/lib/gcc/i686-w64-mingw32 -name libgcc_s_dw2-1.dll -print -quit 2>/dev/null || true)"
+
             if [[ -z "${mingw_libgcc}" ]]; then
               sudo apt-get install -y gcc-mingw-w64-i686
               mingw_libgcc="$(find /usr/lib/gcc/i686-w64-mingw32 -name libgcc_s_dw2-1.dll -print -quit)"
             fi
+
             test -s "${mingw_libgcc}" || {
-              echo "i386-windows has no libgcc_s_dw2-1.dll and gcc-mingw-w64-i686 provides no i686 libgcc_s_dw2-1.dll" >&2
+              echo "Missing i686 libgcc_s_dw2-1.dll" >&2
               exit 1
             }
             cp "${mingw_libgcc}" "${pe32_dir}/libgcc_s_dw2-1.dll"
-            echo "i386-windows/libgcc_s_dw2-1.dll supplied from ${mingw_libgcc}"
           fi
+
           echo "32-bit PE builtins: $(find "${pe32_dir}" -type f | wc -l)"
 
-      # Wine's OSS audio driver, which Ubuntu does not build: its configure
-      # gates dlls/wineoss.drv on an OSSv4 <sys/soundcard.h>, so the package
-      # carries winealsa and winepulse instead -- and neither can work in
-      # BoxedWine, which emulates /dev/dsp and /dev/mixer but no PulseAudio
-      # socket and no /dev/snd. See docs/PLAN_X64_AUDIO.md.
-      #
-      # Required: both OSS architectures and the upstream XAudio2 callback
-      # lock repair must be present. Never publish a fallback without them.
       - name: Build Wine audio driver and patched XAudio2 modules
         id: wineoss
-        # Bound source compilation independently of the remaining packaging.
         timeout-minutes: 25
         shell: bash
         run: |
           set -euo pipefail
-          # oss4-dev is the OSSv4 header, and it is the whole reason this step
-          # used to fail on its first check. linux-libc-dev's
-          # <linux/soundcard.h> is OSSv3: it has the SNDCTL_DSP_* ioctls and
-          # none of oss_sysinfo, oss_audioinfo, SNDCTL_SYSINFO,
-          # SNDCTL_AUDIOINFO or SNDCTL_ENGINEINFO, which are exactly what
-          # dlls/wineoss.drv enumerates devices with. oss4-dev (universe)
-          # installs the real OSSv4 header AS /usr/include/linux/soundcard.h
-          # and dpkg-diverts the kernel's copy to soundcard.h.oss3 in its
-          # preinst, so the two packages coexist and no other build on this
-          # runner loses a header it was using.
           sudo apt-get install --yes --no-install-recommends \
             gcc-mingw-w64-x86-64 gcc-mingw-w64-i686 flex bison linux-libc-dev oss4-dev
-          # Ubuntu's package version carries an epoch and a packaging suffix;
-          # Wine's own release tarball is named for the upstream version
-          # alone. "1:9.0~repack-4build3" is upstream "9.0".
+
           upstream="$(sed -E 's/^[0-9]+://; s/[~-].*$//' build/wine-i386/version.txt)"
           echo "installed libwine upstream version: ${upstream}"
+
           bash scripts/build-wine64-oss-driver.sh \
             --output-dir build/wine64-oss \
             --wine-version "${upstream}"
@@ -285,33 +251,28 @@ jobs:
           CI: true
         run: |
           set -euo pipefail
+
           bash scripts/build-boxedwine-dxmt-unixlib.sh build/winemetal.so
-          # The guest X11 client libraries are validated against the very
-          # winex11.so that gets packaged, so a Wine update that imports a
-          # new Xlib symbol fails here rather than at the guest's dlopen.
+
           winex11="$(find /usr/lib -path '*/x86_64-unix/winex11.so' -print -quit)"
           test -n "${winex11}"
+
           bash scripts/build-boxedwine-x64-x11.sh \
             --output-dir build/x64-x11 \
             --winex11 "${winex11}"
-          # The guest Vulkan ICD, validated against the same winex11.so: that
-          # driver is what dlopens libvulkan.so.1 and binds sixteen symbols out
-          # of it by name, so a Wine update that adds a seventeenth fails here
-          # rather than as a silent "no Vulkan adapter" on a device.
+
           bash scripts/build-boxedwine-x64-vulkan.sh \
             --output-dir build/x64-vulkan \
             --winex11 "${winex11}"
-          # The OSS driver is passed only when both halves are there. Half a
-          # pair is a build failure in the runtime builder, by design: the PE
-          # half reaches the unix half through Wine's private
-          # __wine_unix_call boundary and cannot load without it.
+
           oss_args=()
           if [[ -s build/wine64-oss/wineoss.so && -s build/wine64-oss/wineoss.drv ]]; then
             oss_args=(--oss-driver-dir build/wine64-oss)
             echo "packaging Wine's OSS audio driver"
           else
-            echo "no OSS audio driver was built; the runtime will carry no audio backend" >&2
+            echo "Wine OSS audio driver is missing" >&2
           fi
+
           bash scripts/build-wine64-runtime-ci.sh \
             --output-dir build/wine64-runtime \
             --dxmt-unixlib build/winemetal.so \
@@ -319,7 +280,8 @@ jobs:
             --vulkan-shim build/x64-vulkan/libvulkan.so.1 \
             --dxvk-i386-dir build/dxvk-i386 \
             --i386-pe-dir build/wine-i386/root/usr/lib/i386-linux-gnu/wine/i386-windows \
-            "${oss_args[@]+"${oss_args[@]}"}"
+            "${oss_args[@]}"
+
           BOXEDVN_REQUIRE_WINE64_OSS=1 bash scripts/validate-wine64-runtime.sh \
             --input build/wine64-runtime \
             --manifest build/wine64-runtime/wine64-runtime.manifest
@@ -335,9 +297,6 @@ jobs:
   x64-graphics-assets:
     name: Build x86-64 DXMT graphics resources
     runs-on: macos-15-intel
-    # The first uncached run builds Windows and iPhoneOS LLVM libraries.
-    # Subsequent runs restore them from the pinned cache, but the initial build
-    # needs enough room to finish instead of producing a misleading timeout.
     timeout-minutes: 300
     steps:
       - name: Check out BoxedVN
@@ -381,7 +340,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if ! xcrun -sdk macosx --find metal >/dev/null 2>&1 || ! xcrun -sdk macosx --find metallib >/dev/null 2>&1; then
+          if ! xcrun -sdk macosx --find metal >/dev/null 2>&1 || \
+             ! xcrun -sdk macosx --find metallib >/dev/null 2>&1; then
             xcodebuild -downloadComponent MetalToolchain
           fi
           xcrun -sdk macosx --find metal
@@ -392,21 +352,27 @@ jobs:
         run: |
           set -euo pipefail
           source scripts/dependencies.fex64.lock.sh
+
           mingw="third_party/fex64/toolchains/llvm-mingw-${BOXEDVN_LLVM_MINGW_VERSION}-ucrt-macos-universal"
           wine_sdk="third_party/fex64/toolchains/wine-sdk"
           llvm="third_party/fex64/llvm-project"
+
           bash scripts/validate-boxedwine-dxmt-unixlib.sh
+
           bash scripts/build-dxmt-x64-pe.sh \
             --source third_party/fex64/dxmt \
             --toolchain "${mingw}" \
             --wine-install "${wine_sdk}" \
             --llvm-source "${llvm}" \
             --output-dir build/dxmt-pe
+
           bash scripts/build-fex64-toolchains.sh --stage llvm-ios
           bash scripts/build-dxmt-ios-native.sh
+
           bash scripts/build-x64-graphics-probe.sh \
             --toolchain "${mingw}" \
             --output build/guest-probes/boxedvn-d3d11-cube-x64.exe
+
           bash scripts/stage-x64-graphics-assets.sh \
             --probe build/guest-probes/boxedvn-d3d11-cube-x64.exe \
             --dxmt build/dxmt-pe \
@@ -421,9 +387,6 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      # LLVM is the long pole in the first DXMT build. Save its partial Ninja
-      # tree even when a later compiler or staging step fails so the next
-      # manually dispatched run resumes instead of discarding completed work.
       - name: Save DXMT cross-toolchain cache
         if: always()
         continue-on-error: true
@@ -542,6 +505,7 @@ jobs:
     timeout-minutes: 180
     env:
       BOXEDVN_REQUIRE_DXMT_NATIVE: 1
+
     steps:
       - name: Check out BoxedVN
         uses: actions/checkout@v6
@@ -592,6 +556,7 @@ jobs:
       - name: Verify session main-queue responsiveness
         shell: bash
         run: |
+          set -euo pipefail
           mkdir -p build/run-loop-test
           xcrun clang++ -std=c++17 -fblocks -fobjc-arc -Wall -Wextra -Werror \
             -Iios/runtime/include ios/tests/test_run_loop_session.mm \
@@ -601,6 +566,7 @@ jobs:
       - name: Verify native FEX prediction-stack guard recovery
         shell: bash
         run: |
+          set -euo pipefail
           mkdir -p build/callret-guard-test
           xcrun clang++ -std=c++17 -Wall -Wextra -Werror -Iinclude \
             ios/tests/test_fex_callret_guard_native.cpp -o build/callret-guard-test/test
@@ -622,12 +588,14 @@ jobs:
       - name: Build optional FEX x86-64 translator
         shell: bash
         run: |
+          set -euo pipefail
           bash scripts/fetch-fex64-dependencies.sh --component fex
           bash scripts/build-fex64-fex.sh --configuration Release
 
       - name: Verify both floating-point libraries in one native executable
         shell: bash
         run: |
+          set -euo pipefail
           cmake -S scripts/guest-probes/softfloat-link-check -B build/softfloat-link-check -G Ninja \
             -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release
           cmake --build build/softfloat-link-check --parallel 4
@@ -645,7 +613,6 @@ jobs:
           name: wine64-runtime
           path: build/wine64-runtime
 
-      # Keep the legacy app resource copy in step with the WoW64 overlay.
       - name: Download rebuilt DXVK app resources
         uses: actions/download-artifact@v7
         with:
@@ -665,6 +632,7 @@ jobs:
           BOXEDVN_REQUIRE_WINE64_OSS=1 bash scripts/validate-wine64-runtime.sh \
             --input build/wine64-runtime \
             --manifest build/wine64-runtime/wine64-runtime.manifest
+
           python3 scripts/validate-dxmt-guest-abi.py \
             --graphics-dir build/x64-graphics
 
@@ -695,10 +663,12 @@ jobs:
             echo "::error::The CI app has a code signature; refusing to label it unsigned."
             exit 1
           fi
+
           if [[ -e "${app}/_CodeSignature" || -e "${app}/embedded.mobileprovision" ]]; then
             echo "::error::The CI app contains signing metadata; refusing to package it as unsigned."
             exit 1
           fi
+
           missing=0
           for relative in \
             boxedvn-fex64-kernel-probe \
@@ -720,11 +690,14 @@ jobs:
               missing=1
             fi
           done
+
           if [[ ${missing} -ne 0 ]]; then
             exit 1
           fi
+
           cmp build/guest-probes/boxedvn-fex64-kernel-probe \
               "${app}/boxedvn-fex64-kernel-probe"
+
           echo "Wine64 and x86-64 DXMT resources present in app bundle."
 
       - name: Record bundle sizes and the host symbol map
@@ -733,23 +706,18 @@ jobs:
           set -euo pipefail
           app="build/ci/DerivedData/Build/Products/${BUILD_CONFIGURATION}-iphoneos/BoxedVN.app"
           mkdir -p build/artifacts
-          # Device logs name busy host frames by image offset. A sorted symbol
-          # map of the shipped binary resolves those offsets after the fact,
-          # so a spin inside the runtime can be read without a debugger.
+
           nm -n -arch arm64 "${app}/BoxedVN" | gzip -9 > build/artifacts/BoxedVN.symbols.txt.gz
-          # A symbol offset alone cannot distinguish a fault-report read from
-          # register reconstruction. Keep just this routine's instructions.
-          # Apple's objdump omits upstream's --dis-symname option. Filter its
-          # ordinary Mach-O disassembly without exiting early (pipefail/SIGPIPE).
-          # Symbol/string annotations can contain arbitrary bytes. Keep the
-          # optional disassembly from blocking an otherwise validated IPA.
+
           if ! xcrun llvm-objdump --macho --disassemble "${app}/BoxedVN" \
             | LC_ALL=C awk '/^[^[:space:]]+:$/ { keep = ($0 == "_BVNFEXCPU64AdapterHandleHostFault:"); found = found || keep } keep { print } END { if (!found) exit 1 }' \
             | gzip -9 > build/artifacts/BoxedVN.fault-handler.txt.gz; then
             echo '::warning::Fault-handler disassembly unavailable; the host symbol map is still provided.'
             rm -f build/artifacts/BoxedVN.fault-handler.txt.gz
           fi
+
           symbol_count="$(gzip -dc build/artifacts/BoxedVN.symbols.txt.gz | grep -c ' [tT] ' || true)"
+
           {
             echo "## Bundle sizes"
             echo '```'
@@ -780,6 +748,7 @@ jobs:
           scripts/prepare-entitled-app.sh \
             --app "${app}" \
             --output "${entitled_app}"
+
           scripts/package-ipa.sh \
             --app "${entitled_app}" \
             --output-dir build/artifacts \
@@ -787,6 +756,7 @@ jobs:
 
           ipa="build/artifacts/BoxedVN.ipa"
           checksum="$(awk '{print $1}' "${ipa}.sha256")"
+
           {
             echo "## Increased-memory signing template"
             echo "- File: \`BoxedVN.ipa\`"
@@ -804,6 +774,7 @@ jobs:
           set -euo pipefail
           release_tag="ios-latest"
           notes_file="${RUNNER_TEMP}/boxedvn-ios-release.md"
+
           printf '%s\n' \
             'Rolling iOS build from GitHub Actions.' \
             '' \
@@ -831,6 +802,7 @@ jobs:
             build/artifacts/BoxedVN.ipa.sha256 \
             build/wine64-runtime/wine64-pe32.zip \
             --clobber
+
           echo "- 32-bit PE layer (optional, place in the container folder): https://github.com/${GITHUB_REPOSITORY}/releases/download/${release_tag}/wine64-pe32.zip" \
             >> "${GITHUB_STEP_SUMMARY}"
 
