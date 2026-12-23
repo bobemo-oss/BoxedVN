@@ -370,6 +370,8 @@ xcodebuild \
     BVN_INCLUDE_DIR="${BOXEDVN_ROOT}/ios/runtime/include" \
     BVN_BUILD_REVISION="${BUILD_REVISION}" \
     BVN_DXMT_FORCE_LINK="${DXMT_FORCE_LINK}" \
+    LD_GENERATE_MAP_FILE=YES \
+    LD_MAP_FILE_PATH="${OUTPUT_DIR}/BoxedVN-LinkMap.txt" \
     "${signing_args[@]}" \
     build \
     >"${BUILD_LOG}" 2>&1

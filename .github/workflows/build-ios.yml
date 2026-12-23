@@ -883,6 +883,7 @@ jobs:
           path: |
             build/artifacts/BoxedVN.symbols.txt.gz
             build/artifacts/BoxedVN.fault-handler.txt.gz
+            build/ci/BoxedVN-LinkMap.txt
           if-no-files-found: error
           retention-days: 14
 
