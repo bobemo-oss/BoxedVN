@@ -38,7 +38,7 @@ env:
 jobs:
   ipa:
     name: Build unsigned IPA from existing artifacts
-    runs-on: macos-15-intel
+    runs-on: macos-26-intel
     timeout-minutes: 180
     env:
       BOXEDVN_REQUIRE_DXMT_NATIVE: 1
