@@ -12,7 +12,7 @@ on:
           - Release
           - Debug
       xcode_version:
-        description: Xcode version installed on macos-15-intel (blank uses the runner default or BOXEDVN_XCODE_VERSION)
+        description: Xcode version installed on macos-15 (blank uses the runner default or BOXEDVN_XCODE_VERSION)
         required: false
         default: ""
         type: string
@@ -296,7 +296,7 @@ jobs:
 
   x64-native-assets:
     name: Build iOS-native DXMT Metal resources
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 240
     steps:
       - name: Check out BoxedVN
