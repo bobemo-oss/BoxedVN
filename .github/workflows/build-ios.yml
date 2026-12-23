@@ -711,6 +711,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          if [[ "$(uname -m)" != "arm64" ]]; then
+            echo "Skipping Darwin AArch64-only FEX guard test on $(uname -m)"
+            exit 0
+          fi
           mkdir -p build/callret-guard-test
           xcrun clang++ -std=c++17 -Wall -Wextra -Werror -Iinclude \
             ios/tests/test_fex_callret_guard_native.cpp -o build/callret-guard-test/test
