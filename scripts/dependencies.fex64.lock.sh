@@ -72,6 +72,7 @@ BOXEDVN_LLVM_MINGW_UBUNTU_SHA256="f8b8cce779affeab47bcaec6ce6e9e768b166094a36612
 # consumed only during the reproducible CI build and is never shipped in the
 # iOS bundle.
 BOXEDVN_DXMT_WINE_SDK_VERSION="8.16-3shain"
+BOXEDVN_DXMT_WINE_SOURCE_COMMIT="4dd8a2d6dca39a116d0911f247bbaf1ad5e29471"
 BOXEDVN_DXMT_WINE_SDK_URL="https://github.com/3Shain/wine/releases/download/v8.16-3shain/wine.tar.gz"
 BOXEDVN_DXMT_WINE_SDK_SHA256="289c7f19e270a3d3d0a6fdb07691b176c70a0795f6811e5255cba82425de4f10"
 

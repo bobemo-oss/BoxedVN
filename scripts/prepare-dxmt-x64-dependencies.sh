@@ -94,6 +94,47 @@ fi
 [[ -x "${WINE_ROOT}/bin/winebuild" ]] \
     || die "Wine SDK archive did not contain bin/winebuild."
 
+# The pinned Wine SDK archive contains macOS tools. Build a native Linux
+# winebuild from the matching Wine source before using the SDK on Linux.
+if [[ "$(uname -s)" == "Linux" ]]; then
+    WINE_SOURCE_ROOT="${TOOLCHAINS}/wine-source"
+    WINE_SOURCE_CURRENT=""
+
+    if [[ -d "${WINE_SOURCE_ROOT}/.git" ]]; then
+        WINE_SOURCE_CURRENT="$(git -C "${WINE_SOURCE_ROOT}" rev-parse HEAD 2>/dev/null || true)"
+    fi
+
+    if [[ ${FORCE} -eq 1 || "${WINE_SOURCE_CURRENT}" != "${BOXEDVN_DXMT_WINE_SOURCE_COMMIT}" ]]; then
+        rm -rf "${WINE_SOURCE_ROOT}"
+        mkdir -p "${WINE_SOURCE_ROOT}"
+        git -C "${WINE_SOURCE_ROOT}" init
+        git -C "${WINE_SOURCE_ROOT}" remote add origin https://github.com/3Shain/wine.git
+        git -C "${WINE_SOURCE_ROOT}" fetch --depth 1 origin "${BOXEDVN_DXMT_WINE_SOURCE_COMMIT}" \
+            || die "Could not fetch the pinned Wine source."
+        git -C "${WINE_SOURCE_ROOT}" checkout --detach FETCH_HEAD \
+            || die "Could not check out the pinned Wine source."
+    fi
+
+    [[ "$(git -C "${WINE_SOURCE_ROOT}" rev-parse HEAD)" == "${BOXEDVN_DXMT_WINE_SOURCE_COMMIT}" ]] \
+        || die "Wine source commit does not match the pinned version."
+
+    if [[ ${FORCE} -eq 1 ]] || ! readelf -h "${WINE_SOURCE_ROOT}/tools/winebuild/winebuild" >/dev/null 2>&1; then
+        (
+            cd "${WINE_SOURCE_ROOT}"
+            ./configure --enable-win64 --without-x --without-freetype --disable-tests
+            make -C tools/winebuild -j2
+        ) || die "Could not build Linux winebuild."
+
+    fi
+
+    readelf -h "${WINE_SOURCE_ROOT}/tools/winebuild/winebuild" >/dev/null 2>&1 \
+        || die "Built winebuild is not a valid Linux ELF executable."
+
+    install -m 0755 "${WINE_SOURCE_ROOT}/tools/winebuild/winebuild" \
+        "${WINE_ROOT}/bin/winebuild"
+    ok "installed native Linux winebuild"
+fi
+
 LLVM_ROOT="${FEX64_DIR}/llvm-project"
 if [[ ${FORCE} -eq 1 ]]; then rm -rf "${LLVM_ROOT}"; fi
 if [[ ! -d "${LLVM_ROOT}/llvm/include/llvm" ]]; then
