@@ -645,7 +645,7 @@ jobs:
       - tests
       - wine64-runtime
       - x64-graphics-assets
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 180
     env:
       BOXEDVN_REQUIRE_DXMT_NATIVE: 1
@@ -738,7 +738,7 @@ jobs:
         run: |
           set -euo pipefail
           bash scripts/fetch-fex64-dependencies.sh --component fex
-          bash scripts/build-fex64-fex.sh --configuration Release
+          bash scripts/build-fex64-fex.sh --configuration Release --jobs 2
 
       - name: Verify both floating-point libraries in one native executable
         shell: bash
