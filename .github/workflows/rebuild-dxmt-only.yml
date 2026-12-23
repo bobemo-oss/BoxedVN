@@ -1,0 +1,104 @@
+name: Rebuild DXMT Only
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: Previous successful run containing x64-native-assets
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  x64-graphics-assets-only:
+    name: Rebuild x86-64 DXMT graphics resources
+    runs-on: ubuntu-22.04
+    timeout-minutes: 240
+    steps:
+      - name: Check out current commit
+        uses: actions/checkout@v6
+
+      - name: Download previous native assets
+        uses: actions/download-artifact@v7
+        with:
+          name: x64-native-assets
+          path: build/x64-native-assets
+          run-id: ${{ inputs.source_run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Install DXMT build tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y build-essential flex bison pkg-config ninja-build
+          python3 -m pip install --user meson==1.10.0
+          echo "$(python3 -m site --user-base)/bin" >> "$GITHUB_PATH"
+
+      - name: Restore toolchain cache
+        uses: actions/cache/restore@v5
+        with:
+          path: third_party/fex64/toolchains
+          key: boxedvn-dxmt-toolchains-Linux-X64-${{ hashFiles('scripts/dependencies.fex64.lock.sh', 'scripts/build-fex64-toolchains.sh') }}-51191060996
+          restore-keys: |
+            boxedvn-dxmt-toolchains-Linux-X64-
+
+      - name: Restore LLVM cache
+        uses: actions/cache/restore@v5
+        with:
+          path: third_party/fex64/llvm-project
+          key: boxedvn-dxmt-llvm-source-Linux-${{ hashFiles('scripts/dependencies.fex64.lock.sh') }}
+          restore-keys: |
+            boxedvn-dxmt-llvm-source-Linux-
+
+      - name: Fetch and verify DXMT build inputs
+        run: |
+          set -euo pipefail
+          bash scripts/fetch-fex64-dependencies.sh --component mythic
+          bash scripts/prepare-dxmt-x64-dependencies.sh
+          bash scripts/validate-boxedwine-dxmt-unixlib.sh
+
+      - name: Install precompiled DXMT shader headers
+        run: |
+          set -euo pipefail
+          headers="build/x64-native-assets/shader-headers"
+          for shader in dxmt_command air_msad air_samplepos air_tessellation; do
+            test -s "${headers}/${shader}.h"
+          done
+          mkdir -p third_party/fex64/dxmt/src/dxmt/precompiled third_party/fex64/dxmt/src/airconv/precompiled
+          cp "${headers}/dxmt_command.h" third_party/fex64/dxmt/src/dxmt/precompiled/
+          cp "${headers}"/air_*.h third_party/fex64/dxmt/src/airconv/precompiled/
+
+      - name: Build and stage x86-64 DXMT resources
+        run: |
+          set -euo pipefail
+          source scripts/dependencies.fex64.lock.sh
+          mingw="third_party/fex64/toolchains/llvm-mingw-${BOXEDVN_LLVM_MINGW_VERSION}-ucrt-ubuntu-22.04-x86_64"
+          wine_sdk="third_party/fex64/toolchains/wine-sdk"
+          llvm="third_party/fex64/llvm-project"
+          bash scripts/build-dxmt-x64-pe-linux.sh \
+            --source third_party/fex64/dxmt \
+            --toolchain "${mingw}" \
+            --wine-install "${wine_sdk}" \
+            --llvm-source "${llvm}" \
+            --output-dir build/dxmt-pe
+          bash scripts/build-x64-graphics-probe.sh \
+            --toolchain "${mingw}" \
+            --output build/guest-probes/boxedvn-d3d11-cube-x64.exe
+          bash scripts/stage-x64-graphics-assets.sh \
+            --probe build/guest-probes/boxedvn-d3d11-cube-x64.exe \
+            --dxmt build/dxmt-pe \
+            --native-archive build/x64-native-assets/libdxmt_combined.a \
+            --output-dir build/x64-graphics
+          mkdir -p build/x64-graphics/shader-headers
+          cp build/x64-native-assets/shader-headers/*.h build/x64-graphics/shader-headers/
+
+      - name: Upload rebuilt DXMT resources
+        uses: actions/upload-artifact@v7
+        with:
+          name: x64-graphics-assets
+          path: build/x64-graphics
+          if-no-files-found: error
+          retention-days: 14
