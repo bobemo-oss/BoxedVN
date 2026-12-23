@@ -1,0 +1,248 @@
+name: Build IPA From Existing Artifacts
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: Previous run containing successful runtime artifacts
+        required: true
+        default: "51191060996"
+        type: string
+      dxmt_run_id:
+        description: Run containing rebuilt x64-graphics-assets
+        required: true
+        default: "51216452726"
+        type: string
+      configuration:
+        description: Build configuration
+        required: true
+        default: Release
+        type: choice
+        options:
+          - Release
+          - Debug
+      xcode_version:
+        description: Optional Xcode version
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+env:
+  BUILD_CONFIGURATION: ${{ inputs.configuration || 'Release' }}
+  REQUESTED_XCODE: ${{ inputs.xcode_version || vars.BOXEDVN_XCODE_VERSION || '' }}
+
+jobs:
+  ipa:
+    name: Build unsigned IPA from existing artifacts
+    runs-on: macos-15-intel
+    timeout-minutes: 180
+    env:
+      BOXEDVN_REQUIRE_DXMT_NATIVE: 1
+
+    steps:
+      - name: Check out BoxedVN
+        uses: actions/checkout@v6
+
+      - name: Select Xcode
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -n "${REQUESTED_XCODE}" ]]; then
+            if [[ "${REQUESTED_XCODE}" == /* ]]; then
+              xcode_app="${REQUESTED_XCODE%/Contents/Developer}"
+            elif [[ "${REQUESTED_XCODE}" == Xcode*.app ]]; then
+              xcode_app="/Applications/${REQUESTED_XCODE}"
+            else
+              xcode_app="/Applications/Xcode_${REQUESTED_XCODE}.app"
+            fi
+            [[ -d "${xcode_app}/Contents/Developer" ]] || {
+              echo "::error::Requested Xcode is not installed."
+              exit 1
+            }
+            sudo xcode-select --switch "${xcode_app}/Contents/Developer"
+          fi
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Check macOS build prerequisites
+        run: bash scripts/bootstrap-macos.sh
+
+      - name: Verify session main-queue responsiveness
+        run: |
+          set -euo pipefail
+          mkdir -p build/run-loop-test
+          xcrun clang++ -std=c++17 -fblocks -fobjc-arc -Wall -Wextra -Werror \
+            -Iios/runtime/include ios/tests/test_run_loop_session.mm \
+            -framework Foundation -framework CoreFoundation \
+            -o build/run-loop-test/session
+          build/run-loop-test/session
+
+      - name: Verify native FEX prediction-stack guard recovery
+        run: |
+          set -euo pipefail
+          mkdir -p build/callret-guard-test
+          xcrun clang++ -std=c++17 -Wall -Wextra -Werror -Iinclude \
+            ios/tests/test_fex_callret_guard_native.cpp \
+            -o build/callret-guard-test/test
+          build/callret-guard-test/test
+
+      - name: Verify native shared mapping aliases
+        run: python3 scripts/test_native_shared_alias.py
+
+      - name: Restore pinned third-party dependencies
+        uses: actions/cache@v5
+        with:
+          path: third_party
+          key: boxedvn-third-party-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/dependencies.lock.sh', 'scripts/fetch-dependencies.sh', 'scripts/sdl-patches/**', 'scripts/test-sdl-uikit-pump.py', 'scripts/dependencies.fex64.lock.sh', 'scripts/build-fex64-fex.sh', 'scripts/fex-softfloat-namespace.py', 'scripts/fex64-patches/**', 'scripts/validate-wine64-runtime.sh', 'scripts/prepare-wine64-runtime.sh', 'scripts/build-wine64-runtime-ci.sh', 'scripts/build-boxedwine-x64-x11.sh', 'scripts/validate-x64-x11-shim.py', 'tools/x11-64/**', 'include/boxedwine_x64_x11_bridge.h', 'scripts/build-boxedwine-x64-vulkan.sh', 'scripts/validate-x64-vulkan-shim.py', 'tools/vulkan-64/**', 'include/boxedwine_x64_vulkan_bridge.h', 'scripts/prepare-dxmt-x64-dependencies.sh', 'scripts/build-dxmt-x64-pe.sh', 'scripts/dxmt-patches/**', 'scripts/build-fex64-toolchains.sh', 'scripts/build-dxmt-ios-native.sh', 'scripts/rewrite-dxmt-guest-pointers.py', 'include/boxedwine_dxmt_guest_pointer.h', 'tools/dxmt/**', 'scripts/stage-x64-graphics-assets.sh', 'scripts/build-x64-graphics-probe.sh', 'scripts/guest-probes/x64-d3d11-cube.c', 'scripts/guest-probes/x64-d3d11-cube-shaders.h', 'scripts/guest-probes/x64-d3d11-cube.hlsl', 'scripts/wine64-runtime-manifest.example') }}
+
+      - name: Fetch pinned dependencies
+        run: scripts/fetch-dependencies.sh --platform ios --configuration Release
+
+      - name: Build optional FEX x86-64 translator
+        run: |
+          set -euo pipefail
+          bash scripts/fetch-fex64-dependencies.sh --component fex
+          bash scripts/build-fex64-fex.sh --configuration Release
+
+      - name: Verify both floating-point libraries in one native executable
+        run: |
+          set -euo pipefail
+          cmake -S scripts/guest-probes/softfloat-link-check -B build/softfloat-link-check -G Ninja \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/softfloat-link-check --parallel 4
+          ctest --test-dir build/softfloat-link-check --output-on-failure
+
+      - name: Download IA-32 graphics probe
+        uses: actions/download-artifact@v7
+        with:
+          name: guest-graphics-probe
+          path: build/guest-probes
+          run-id: ${{ inputs.source_run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Download Wine64 runtime layers
+        uses: actions/download-artifact@v7
+        with:
+          name: wine64-runtime
+          path: build/wine64-runtime
+          run-id: ${{ inputs.source_run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Download rebuilt DXVK app resources
+        uses: actions/download-artifact@v7
+        with:
+          name: dxvk-i386
+          path: ios/app/Dxvk
+          run-id: ${{ inputs.source_run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Download rebuilt DXMT graphics resources
+        uses: actions/download-artifact@v7
+        with:
+          name: x64-graphics-assets
+          path: build/x64-graphics
+          run-id: ${{ inputs.dxmt_run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Validate downloaded x86-64 runtime inputs
+        run: |
+          set -euo pipefail
+          BOXEDVN_REQUIRE_WINE64_OSS=1 bash scripts/validate-wine64-runtime.sh \
+            --input build/wine64-runtime \
+            --manifest build/wine64-runtime/wine64-runtime.manifest
+          python3 scripts/validate-dxmt-guest-abi.py \
+            --graphics-dir build/x64-graphics
+
+      - name: Build unsigned app
+        run: |
+          set -euo pipefail
+          args=(
+            scripts/build-ios.sh
+            --configuration "${BUILD_CONFIGURATION}"
+            --output-dir build/ci
+            --skip-dependencies
+            --enable-fex64
+            --no-bundled-rootfs
+            --wine64-runtime build/wine64-runtime
+            --x64-graphics-runtime build/x64-graphics
+            --dxmt-native-archive build/x64-graphics/libdxmt_combined.a
+          )
+          "${args[@]}"
+
+      - name: Validate unsigned app
+        run: |
+          set -euo pipefail
+          app="build/ci/DerivedData/Build/Products/${BUILD_CONFIGURATION}-iphoneos/BoxedVN.app"
+          if codesign --display "${app}" >/dev/null 2>&1; then
+            echo "::error::The CI app has a code signature."
+            exit 1
+          fi
+          if [[ -e "${app}/_CodeSignature" || -e "${app}/embedded.mobileprovision" ]]; then
+            echo "::error::Signing metadata found."
+            exit 1
+          fi
+          missing=0
+          for relative in \
+            boxedvn-fex64-kernel-probe \
+            Dxvk/d3d9.dll Dxvk/d3d10core.dll Dxvk/d3d11.dll Dxvk/dxgi.dll \
+            boxedwine64-runtime/glibc-rootfs64.zip \
+            boxedwine64-runtime/wine64.zip \
+            boxedwine64-runtime/wine64-runtime.manifest \
+            boxedwine64-runtime/boxedvn-d3d11-cube-x64.exe \
+            boxedwine64-runtime/x64-graphics.manifest \
+            boxedwine64-runtime/dxmt-x64/d3d11.dll \
+            boxedwine64-runtime/dxmt-x64/dxgi.dll \
+            boxedwine64-runtime/dxmt-x64/d3d10core.dll \
+            boxedwine64-runtime/dxmt-x64/winemetal.dll; do
+            if [[ ! -f "${app}/${relative}" ]]; then
+              echo "::error::Missing app resource: ${relative}"
+              missing=1
+            fi
+          done
+          [[ ${missing} -eq 0 ]] || exit 1
+          cmp build/guest-probes/boxedvn-fex64-kernel-probe \
+            "${app}/boxedvn-fex64-kernel-probe"
+
+      - name: Record bundle sizes and host symbol map
+        run: |
+          set -euo pipefail
+          app="build/ci/DerivedData/Build/Products/${BUILD_CONFIGURATION}-iphoneos/BoxedVN.app"
+          mkdir -p build/artifacts
+          nm -n -arch arm64 "${app}/BoxedVN" | gzip -9 > build/artifacts/BoxedVN.symbols.txt.gz
+          if ! xcrun llvm-objdump --macho --disassemble "${app}/BoxedVN" \
+            | LC_ALL=C awk '/^[^[:space:]]+:$/ { keep = ($0 == "_BVNFEXCPU64AdapterHandleHostFault:"); found = found || keep } keep { print } END { if (!found) exit 1 }' \
+            | gzip -9 > build/artifacts/BoxedVN.fault-handler.txt.gz; then
+            rm -f build/artifacts/BoxedVN.fault-handler.txt.gz
+          fi
+
+      - name: Upload host symbol map
+        uses: actions/upload-artifact@v7
+        with:
+          name: host-symbols-${{ inputs.configuration || 'Release' }}
+          path: |
+            build/artifacts/BoxedVN.symbols.txt.gz
+            build/artifacts/BoxedVN.fault-handler.txt.gz
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Package increased-memory entitlement template
+        run: |
+          set -euo pipefail
+          app="build/ci/DerivedData/Build/Products/${BUILD_CONFIGURATION}-iphoneos/BoxedVN.app"
+          entitled_app="build/entitled/BoxedVN.app"
+          scripts/prepare-entitled-app.sh --app "${app}" --output "${entitled_app}"
+          scripts/package-ipa.sh --app "${entitled_app}" \
+            --output-dir build/artifacts --name BoxedVN.ipa
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v7
+        with:
+          name: BoxedVN-unsigned-IPA-${{ inputs.configuration || 'Release' }}
+          path: build/artifacts/BoxedVN.ipa
+          if-no-files-found: error
+          retention-days: 14
