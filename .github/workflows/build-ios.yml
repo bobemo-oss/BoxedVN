@@ -95,7 +95,7 @@ jobs:
   guest-probe:
     name: Build IA-32 graphics probe
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - name: Check out BoxedVN
         uses: actions/checkout@v6
